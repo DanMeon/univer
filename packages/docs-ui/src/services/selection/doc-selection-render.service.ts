@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 keep-host-focus: no focus request takes focus from an edit field of the host page; CNT-5176 ios-hangul-replace: the hidden input keeps typed text so a platform that replaces the text before the caret (iOS Korean keyboard) replaces it in the document; CNT-5176 ios-enter-beforeinput: the hidden input refuses the platform's line breaks at beforeinput; CNT-5176 ios-autocorrect-off: the hidden input turns Safari autocorrect off; CNT-5176 ios-caret-move-reset: on iOS a caret moved by other means than the platform's input ends the keyboard's composition; CNT-5176 ios-caret-stays-in-input: on iOS a caret the keyboard's space-bar cursor puts outside the focused hidden input goes back into it; CNT-5176 ios-delete-repeat: on iOS the keyboard's held delete key keeps repeating and deletes inside its composition (the keyboard deletes the text the hidden input holds and the removal reaches the document; with none, the hidden input gets the document text before the caret after the delete key's command, whose caret move does not end a composition)
+// Modified by Carenode, 2026 — CNT-5176 keep-host-focus: no focus request takes focus from an edit field of the host page; CNT-5176 ios-hangul-replace: the hidden input keeps typed text so a platform that replaces the text before the caret (iOS Korean keyboard) replaces it in the document; CNT-5176 ios-enter-beforeinput: the hidden input refuses the platform's line breaks at beforeinput; CNT-5176 ios-autocorrect-off: the hidden input turns Safari autocorrect off; CNT-5176 ios-caret-move-reset: on iOS a caret moved by other means than the platform's input ends the keyboard's composition; CNT-5176 ios-caret-stays-in-input: on iOS a caret the keyboard's space-bar cursor puts outside the focused hidden input goes back into it; CNT-5176 ios-delete-repeat: on iOS the keyboard's held delete key keeps repeating and deletes inside its composition (the keyboard deletes the text the hidden input holds and the removal reaches the document; with none, the hidden input gets the document text before the caret after the delete key's command, whose caret move does not end a composition); CNT-5176 ios-text-before-caret: on iOS the focused hidden input holds the document text before the caret before the keyboard's first key — from its focus and from every caret the document shows — and gets more of it before the keyboard deletes the last of it, so a delete key held on a cell opened on its text repeats
 
 import type { DocumentDataModel, Nullable } from '@univerjs/core';
 import type {
@@ -71,7 +71,7 @@ import {
 } from '../doc-embed-integration.service';
 import { getEditorRuntimeConfig } from '../editor/editor-runtime-config';
 import { compareNodePositionLogic } from './convert-text-range';
-import { diffHiddenInputText, textBeforeCaret } from './hidden-input-edit';
+import { diffHiddenInputText, MIRRORED_TEXT_REFILL_BELOW, textBeforeCaret } from './hidden-input-edit';
 import {
     getCanvasOffsetByEngine,
     getParagraphInfoByGlyph,
@@ -203,6 +203,8 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     private _keyboardDeleteKeyTaskTimer: Nullable<ReturnType<typeof setTimeout>> = null;
     // iOS: the next task, where the hidden input gets the document text before the caret (see _mirrorTextBeforeCaret).
     private _mirrorTextTimer: Nullable<ReturnType<typeof setTimeout>> = null;
+    // iOS: that task also refills an input running out of text (see _mirrorTextBeforeCaret).
+    private _mirrorTextRefills = false;
     // The last key pressed in the hidden input was the delete key (see _handlePlatformInput).
     private _isDeleteKeyDown = false;
     // A read-only text field that takes focus for a moment to end the iOS composition (see _endPlatformComposition).
@@ -289,6 +291,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
         this._listenCaretMovedByOtherMeans();
         this._listenSelectionLeavingInput();
         this._listenKeyboardDeleteKey();
+        this._listenCaretForTextBeforeIt();
     }
 
     private _listenCurrentUnitChange() {
@@ -366,7 +369,9 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
      * character. An input with no text before its caret holds no syllable the keyboard composes, so the caret the
      * command moves is the keyboard's own: the shortcut marks its command ({@link IOS_EDITOR_INPUT_KEY_CODE}, ui) and
      * the selection that command publishes in its task does not end a composition. The input gets the text before the
-     * caret in the next task (_mirrorTextBeforeCaret), and the keyboard deletes the rest of it itself.
+     * caret in the next task (_mirrorTextBeforeCaret), and the keyboard deletes the rest of it itself. The input holds
+     * that text before the first key wherever the caret has text before it in its paragraph (_listenCaretForTextBeforeIt),
+     * so the shortcut runs there only at the start of a paragraph.
      */
     private _listenKeyboardDeleteKey(): void {
         if (this._commandService == null) {
@@ -389,37 +394,69 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     }
 
     /**
-     * iOS: the hidden input runs out of text while the delete key goes on — the keyboard deleted the last of it, or the
-     * input held none and the key's shortcut ran (ShortcutService, ui) — so it gets the document text before the
-     * caret, as a native field would hold it. The keyboard repeats a held key only while its field holds text (measured
-     * in iOS Safari, CNT-5176: a field emptied after each prevented delete key gets one keydown; a field given text in
-     * the next task, after the key or after the keyboard emptied it, keeps repeating until the text runs out), and the
-     * repeats that follow are the keyboard's own deletions of that text. The text is read in the next task, once the
-     * document has the edit (the shortcut does not wait for its command: DeleteLeftCommand finishes after the keydown;
-     * a removal applies in the next task, _holdPlatformRemoval), and only into an input still empty then (a key typed in
-     * the same task, as the keyboard's own deletion inside a syllable, keeps it). The text is the kept text the next
-     * platform edit is read against, and it is the document's, so its removal is checked against the document as any
-     * other (DocInputController).
+     * iOS: the keyboard decides whether a held key repeats from the field it reads when the key goes down, and it does
+     * not read a field the page fills afterwards. A delete key pressed on an empty hidden input — a cell opened on its
+     * text, where the shortcut deleted one character and the input got the text before the caret in the next task —
+     * repeated in the first editing session after the page loaded and, once an earlier session had ended from the page
+     * (a tap on the canvas, a commit button of the host), got one keydown in every later session (CNT-5176, measured in
+     * the host app's WKWebView, in iOS Safari and on a plain clipped contenteditable, with the page idle). A field that
+     * already held the text when the key went down repeated in every session, also with 300 ms of work after each key.
+     * WebKit tells the keyboard of a change around its own edits and, for a change the page makes, only when accessibility
+     * made it (WKContentViewInteraction.mm -_executeEditCommand:, -_selectionChanged). So the focused input holds the
+     * document text before the caret from its focus and from every caret the document shows, before the first key: the
+     * keyboard deletes it itself (ShortcutService, ui) and the removal reaches the document (_handlePlatformInput).
      */
-    private _mirrorTextBeforeCaret(event: Event): void {
+    private _listenCaretForTextBeforeIt(): void {
+        this.disposeWithMe(
+            this._textSelectionInner$.subscribe(() => this._mirrorTextBeforeCaret())
+        );
+    }
+
+    /**
+     * iOS: in the next task, an empty focused hidden input gets the document text before its collapsed caret, as a
+     * native field would hold it — after the input's focus, after every caret the document shows
+     * (_listenCaretForTextBeforeIt), after the delete key's shortcut and after the keyboard deleted the last of the
+     * text. With `refill`, an input whose text has run below {@link MIRRORED_TEXT_REFILL_BELOW} while the delete key
+     * goes on gets the longer text it is the end of, so the keyboard never reads an empty field while the document has
+     * text before the caret (measured in iOS Safari, CNT-5176: refilled only once empty, a held key stopped when the
+     * page was busy). The text is read in the next task, once the document has the edit (the shortcut does not wait for
+     * its command: DeleteLeftCommand finishes after the keydown; a removal applies in the next task,
+     * _holdPlatformRemoval); an input that holds other text then (a key typed in the same task, the keyboard's own
+     * deletion inside a syllable) keeps it. The text is the kept text the next platform edit is read against, and it is
+     * the document's, so its removal is checked against the document as any other (DocInputController).
+     */
+    private _mirrorTextBeforeCaret(refill = false): void {
         if (this._platformService?.isIOS !== true || this._isIMEInputApply || !this.isFocusing) {
             return;
         }
         if (this._mirrorTextTimer != null) {
             clearTimeout(this._mirrorTextTimer);
         }
+        this._mirrorTextRefills ||= refill;
         this._mirrorTextTimer = setTimeout(() => {
             this._mirrorTextTimer = null;
-            if (this._isIMEInputApply || !this.isFocusing || (this._input.textContent ?? '') !== '') {
+            // A removal still held has not reached the document. Its edit shows a caret, which comes back here with the
+            // refill still asked for.
+            if (this._pendingPlatformRemoval != null) {
                 return;
             }
-            const { activeRange } = this._createInputConfig(event, '');
+            const refills = this._mirrorTextRefills;
+            this._mirrorTextRefills = false;
+            if (this._isIMEInputApply || !this.isFocusing) {
+                return;
+            }
+            const held = this._input.textContent ?? '';
+            if (held !== '' && (!refills || held.length >= MIRRORED_TEXT_REFILL_BELOW || !this._isInputCaretAtEnd())) {
+                return;
+            }
+            const { activeRange } = this._getInputRanges();
             if (activeRange == null || !activeRange.collapsed) {
                 return;
             }
             const dataStream = this._context.unit.getSelfOrHeaderFooterModel(activeRange.segmentId)?.getBody()?.dataStream ?? '';
             const text = textBeforeCaret(dataStream, activeRange.startOffset);
-            if (text === '') {
+            // A refill only puts text before what the input holds: the document must end with it at the caret.
+            if (text.length <= held.length || !text.endsWith(held)) {
                 return;
             }
             this._input.textContent = text;
@@ -428,6 +465,17 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
             selection?.selectAllChildren(this._input);
             selection?.collapseToEnd();
         }, 0);
+    }
+
+    private _isInputCaretAtEnd(): boolean {
+        const selection = this._getOwnerDocument().getSelection();
+        if (selection == null || selection.rangeCount !== 1 || !selection.isCollapsed || !this._input.contains(selection.anchorNode)) {
+            return false;
+        }
+        const after = this._getOwnerDocument().createRange();
+        after.selectNodeContents(this._input);
+        after.setStart(selection.anchorNode!, selection.anchorOffset);
+        return after.toString() === '';
     }
 
     private _getPublishedCaret(selection: Nullable<IDocSelectionInnerParam>): Nullable<{ segmentId: string; offset: number }> {
@@ -1808,7 +1856,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
                 }, this._keepsInputTextOnKeydown(e));
                 this._isDeleteKeyDown = (e as KeyboardEvent).keyCode === KeyCode.BACKSPACE;
                 if (this._isDeleteKeyDown && e.defaultPrevented) {
-                    this._mirrorTextBeforeCaret(e);
+                    this._mirrorTextBeforeCaret();
                 }
             })
         );
@@ -1910,6 +1958,8 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
                     return;
                 }
                 this._handleInputFocus(e);
+                // iOS: the focus emptied the input; it gets the text before the caret again (_listenCaretForTextBeforeIt).
+                this._mirrorTextBeforeCaret();
             })
         );
 
@@ -2024,9 +2074,9 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
             this._onInputBefore$.next(config);
             this._holdPlatformRemoval(e, edit.removed);
             // The delete key's removal only: a jamo's removal of the syllable it joins is followed by the joined text
-            // (in the same task or the next), and that typing stays as it was.
-            if (after === '' && this._isDeleteKeyDown) {
-                this._mirrorTextBeforeCaret(e);
+            // (in the same task or the next), and that typing stays as it was. The input is refilled before it runs out.
+            if (this._isDeleteKeyDown && after.length < MIRRORED_TEXT_REFILL_BELOW) {
+                this._mirrorTextBeforeCaret(true);
             }
             return;
         }
@@ -2124,6 +2174,17 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     }
 
     private _createInputConfig(e: Event | CompositionEvent | KeyboardEvent, content: string): IEditorInputConfig {
+        const { activeRange, rangeList } = this._getInputRanges();
+        return {
+            event: e,
+            content,
+            activeRange,
+            rangeList,
+        };
+    }
+
+    // The ranges native input edits.
+    private _getInputRanges(): Pick<IEditorInputConfig, 'activeRange' | 'rangeList'> {
         // Geometry remains on the previous page until the edited page is ready.
         // Continue native input from the existing logical selection only while
         // that exact selection is waiting for publication.
@@ -2137,13 +2198,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
         const activeRange = pendingSelection == null
             ? this._getActiveRange()
             : rangeList.find((range) => range.isActive);
-
-        return {
-            event: e,
-            content,
-            activeRange,
-            rangeList,
-        };
+        return { activeRange, rangeList };
     }
 
     private _shouldSuppressHostHiddenEditorEvent(event: Event): boolean {
@@ -2378,6 +2433,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
         }
         this._keyboardDeleteKeyTaskTimer = null;
         this._mirrorTextTimer = null;
+        this._mirrorTextRefills = false;
         this._onInputBefore$.complete();
         this._onKeydown$.complete();
         this._onInput$.complete();

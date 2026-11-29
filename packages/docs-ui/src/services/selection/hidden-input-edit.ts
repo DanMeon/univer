@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit a platform made to the hidden input's text; CNT-5176 ios-delete-repeat: the document text before the caret the hidden input shows
+// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit a platform made to the hidden input's text; CNT-5176 ios-delete-repeat: the document text before the caret the hidden input shows; CNT-5176 ios-text-before-caret: the length below which the hidden input gets more of that text
 
 /**
  * The edit the platform made to the hidden input's text between two reads.
@@ -59,6 +59,13 @@ export function diffHiddenInputText(before: string, after: string): IHiddenInput
 
 // The text a mirror of the document keeps at most: enough for the platform to see text before the caret.
 const MIRRORED_TEXT_LIMIT = 64;
+
+/**
+ * A mirror holding fewer code units than this, while the document has more text before the caret, gets the text again
+ * — before the platform deletes the last of it (iOS stops a held delete key on a field it reads as empty, and a busy
+ * page delays when it reads a field given text after it ran out — measured in iOS Safari, CNT-5176).
+ */
+export const MIRRORED_TEXT_REFILL_BELOW = MIRRORED_TEXT_LIMIT / 2;
 
 /**
  * The document text right before `caret` that the hidden input shows as a native field would: the run of text since

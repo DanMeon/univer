@@ -1308,8 +1308,14 @@ describe('DocRenderController bounded input publication', () => {
                         document.getSelection()!.collapseToEnd();
                     }
                     await settle();
-                    await vi.advanceTimersByTimeAsync(0);
+                    await nextTasks();
                     return keydown.defaultPrevented;
+                }
+
+                // The tasks after a key: a held removal applies, and the caret its edit shows gives the input the text
+                // before it in the task after that (a timer set while fake timers run fires 1 ms later).
+                async function nextTasks(): Promise<void> {
+                    await vi.advanceTimersByTimeAsync(2);
                 }
 
                 const caretAtEndOfInput = (editor: ReturnType<typeof createEditor>): boolean => {
@@ -1355,38 +1361,116 @@ describe('DocRenderController bounded input publication', () => {
                     }
                 });
 
-                it('runs the shortcut for an input with no text before its caret, then leaves the key to the keyboard on iOS', async () => {
+                it('gives the input the text before a caret the document shows, so the keyboard deletes from the first key on iOS', async () => {
+                    // CNT-5176 (measured in the host app's WKWebView and in iOS Safari): a held delete key pressed on an
+                    // empty input — a cell opened on its text — repeated only in the first editing session after the page
+                    // loaded; on an input that held the text when the key went down it repeated in every session.
                     testPlatform.isIOS = true;
                     const editor = createEditor(8, false);
                     const removeShortcut = installShortcut(editor);
                     try {
                         editor.selection.focus();
-                        // A caret put after "Hel" on the canvas: the input holds nothing.
+                        // A caret put after "Hel" on the canvas, as an editor opened on a cell's text puts it after the text.
                         editor.selection.replaceDocRanges([{ startOffset: 3, endOffset: 3 }], true, { shouldFocus: true });
-                        await vi.advanceTimersByTimeAsync(0);
-                        expect(editor.input.textContent).toBe('');
-
-                        // The shortcut deletes "l" and the input gets "He" in the next task.
-                        expect(await deleteKey(editor, false)).toBe(true);
-                        expect(`${text(editor)}|${editor.input.textContent}`).toBe('Helo world|He');
+                        await nextTasks();
+                        expect(editor.input.textContent).toBe('Hel');
                         expect(caretAtEndOfInput(editor)).toBe(true);
 
-                        // A caret moved elsewhere drops that text — it is not the text before the new caret — with no
-                        // composition to end.
-                        editor.selection.replaceDocRanges([{ startOffset: 4, endOffset: 4 }], true, { shouldFocus: true });
-                        expect(editor.input.textContent).toBe('');
-                        await vi.advanceTimersByTimeAsync(0);
-
-                        // Pressed and held there: the shortcut deletes "o", then the keyboard deletes from "Hel".
+                        // Pressed and held: the keyboard deletes from the first key; the shortcut does not run.
                         const held: string[] = [];
                         const prevented: boolean[] = [];
                         for (const repeat of [false, true]) {
                             prevented.push(await deleteKey(editor, repeat));
                             held.push(`${text(editor)}|${editor.input.textContent}`);
                         }
-                        expect(held).toEqual(['Hel world|Hel', 'He world|He']);
-                        expect(prevented).toEqual([true, false]);
+                        expect(held).toEqual(['Helo world|He', 'Hlo world|H']);
+                        expect(prevented).toEqual([false, false]);
+
+                        // The keyboard starts a new syllable after the text it was given.
+                        await type(editor, [['ㄱ', 0, 'ㄱ'], ['ㅏ', 1, '가']]);
+                        expect(text(editor)).toBe('H가lo world');
                         expect(breakerFocuses).toBe(0);
+                    } finally {
+                        removeShortcut();
+                        editor.dispose();
+                    }
+                });
+
+                it('runs the shortcut for a key that comes before the input has the text, then leaves the key to the keyboard on iOS', async () => {
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    const removeShortcut = installShortcut(editor);
+                    try {
+                        editor.selection.focus();
+                        await nextTasks();
+                        // The key comes in the task the caret is put after "Hel": the input holds nothing yet.
+                        editor.selection.replaceDocRanges([{ startOffset: 3, endOffset: 3 }], true, { shouldFocus: true });
+                        expect(editor.input.textContent).toBe('');
+
+                        // The shortcut deletes "l" and the input gets "He" in the next task; the keyboard deletes from there.
+                        const held: string[] = [];
+                        const prevented: boolean[] = [];
+                        for (const repeat of [false, true]) {
+                            prevented.push(await deleteKey(editor, repeat));
+                            held.push(`${text(editor)}|${editor.input.textContent}|${caretAtEndOfInput(editor)}`);
+                        }
+                        expect(held).toEqual(['Helo world|He|true', 'Hlo world|H|true']);
+                        expect(prevented).toEqual([true, false]);
+
+                        // A caret moved elsewhere drops that text — it is not the text before the new caret — ends the
+                        // composition of the keyboard's own deletion, and the input gets the text before the new caret.
+                        editor.selection.replaceDocRanges([{ startOffset: 2, endOffset: 2 }], true, { shouldFocus: true });
+                        expect(editor.input.textContent).toBe('');
+                        await nextTasks();
+                        expect(editor.input.textContent).toBe('Hl');
+                        expect(breakerFocuses).toBe(1);
+                    } finally {
+                        removeShortcut();
+                        editor.dispose();
+                    }
+                });
+
+                it('gives the input more of the text before the caret before the keyboard deletes the last of it on iOS', async () => {
+                    // CNT-5176 (measured in iOS Safari): a held key stopped when its field was given text only after it
+                    // ran out and the page was busy; given text before it ran out, the key went on.
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    const removeShortcut = installShortcut(editor);
+                    try {
+                        // A paragraph longer than the input holds: 70 letters, then the caret.
+                        const long = 'abcdefghij'.repeat(7);
+                        await editor.commands.executeCommand(InsertTextCommand.id, {
+                            unitId: editor.unitId,
+                            range: { startOffset: 0, endOffset: 0, collapsed: true },
+                            body: { dataStream: long },
+                        });
+                        editor.selection.focus();
+                        editor.selection.replaceDocRanges([{ startOffset: 70, endOffset: 70 }], true, { shouldFocus: true });
+                        await nextTasks();
+                        expect(editor.input.textContent).toBe(long.slice(-64));
+
+                        // Held: the keyboard deletes one character a key. Below 32 characters (after the 33rd key) the input
+                        // gets the 37 characters before the caret, and again below 32 there are no more to give.
+                        const lengths: number[] = [];
+                        for (let index = 0; index < 40; index++) {
+                            expect(await deleteKey(editor, index > 0)).toBe(false);
+                            lengths.push(editor.input.textContent!.length);
+                        }
+                        const expected = [
+                            ...Array.from({ length: 32 }, (_, index) => 63 - index),
+                            37,
+                            36,
+                            35,
+                            34,
+                            33,
+                            32,
+                            31,
+                            30,
+                        ];
+                        expect(lengths).toEqual(expected);
+                        expect(text(editor)).toBe(`${long.slice(0, 30)}Hello world`);
+                        expect(editor.input.textContent).toBe(long.slice(0, 30));
+                        expect(caretAtEndOfInput(editor)).toBe(true);
                     } finally {
                         removeShortcut();
                         editor.dispose();
@@ -1455,7 +1539,7 @@ describe('DocRenderController bounded input publication', () => {
                         editor.input.textContent = '';
                         editor.input.dispatchEvent(new InputEvent('input', { inputType: 'deleteWordBackward', bubbles: true }));
                         await settle();
-                        await vi.advanceTimersByTimeAsync(0);
+                        await nextTasks();
                         expect(text(editor)).toBe('Hello world');
                         expect(editor.input.textContent).toBe('Hello');
                     } finally {
