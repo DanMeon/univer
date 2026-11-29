@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5176 ios-delete-repeat: exports IOS_EDITOR_INPUT_KEY_CODE
+
 import './global.css';
 
 export { ToggleFullscreenOperation } from './commands/operations/toggle-fullscreen.operation';
@@ -142,6 +144,7 @@ export type { IUIRuntimeScope } from './services/runtime-scope/ui-runtime-scope.
 export { KeyCode, MetaKeys } from './services/shortcut/keycode';
 export { ShortcutPanelService } from './services/shortcut/shortcut-panel.service';
 export {
+    IOS_EDITOR_INPUT_KEY_CODE,
     IShortcutService,
     NativeTextEditorShortcutBehavior,
     ShortcutService,

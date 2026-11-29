@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-caret-move-reset: passes the platform service to the base service
+// Modified by Carenode, 2026 — CNT-5176 ios-caret-move-reset: passes the platform service to the base service; CNT-5176 ios-delete-repeat: passes the command service to the base service
 
 import type { DocumentDataModel } from '@univerjs/core';
 import type { IMouseEvent, IPointerEvent, IRenderContext } from '@univerjs/engine-render';
@@ -22,6 +22,7 @@ import {
     DisposableCollection,
     DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+    ICommandService,
     IContextService,
     ILogService,
     Inject,
@@ -73,7 +74,8 @@ export class MobileDocSelectionRenderService extends DocSelectionRenderService {
         @Inject(DocSelectionManagerService) docSelectionManagerService: DocSelectionManagerService,
         @Optional(IDocEmbedInteractionBoundaryService) embedInteractionBoundaryService?: IDocEmbedInteractionBoundaryService,
         @Optional(IDocEmbedRuntimeFocusCoordinator) embedRuntimeFocusCoordinator?: IDocEmbedRuntimeFocusCoordinator,
-        @Optional(IPlatformService) platformService?: IPlatformService
+        @Optional(IPlatformService) platformService?: IPlatformService,
+        @Optional(ICommandService) commandService?: ICommandService
     ) {
         super(
             context,
@@ -85,7 +87,8 @@ export class MobileDocSelectionRenderService extends DocSelectionRenderService {
             docSelectionManagerService,
             embedInteractionBoundaryService,
             embedRuntimeFocusCoordinator,
-            platformService
+            platformService,
+            commandService
         );
 
         this._selectionVisuals = new MobileTextSelectionVisuals(this._context.scene);

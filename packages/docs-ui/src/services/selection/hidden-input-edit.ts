@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit a platform made to the hidden input's text
+// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit a platform made to the hidden input's text; CNT-5176 ios-delete-repeat: the document text before the caret the hidden input shows
 
 /**
  * The edit the platform made to the hidden input's text between two reads.
@@ -55,4 +55,25 @@ export function diffHiddenInputText(before: string, after: string): IHiddenInput
         inserted: after.slice(start, after.length - end),
         atEnd: end === 0,
     };
+}
+
+// The text a mirror of the document keeps at most: enough for the platform to see text before the caret.
+const MIRRORED_TEXT_LIMIT = 64;
+
+/**
+ * The document text right before `caret` that the hidden input shows as a native field would: the run of text since
+ * the last control character of the data stream (a paragraph or section end, a custom range or block mark), at most
+ * {@link MIRRORED_TEXT_LIMIT} code units and never starting inside a surrogate pair.
+ */
+export function textBeforeCaret(dataStream: string, caret: number): string {
+    const end = Math.min(Math.max(caret, 0), dataStream.length);
+    let start = end;
+    while (start > 0 && end - start < MIRRORED_TEXT_LIMIT && dataStream.charCodeAt(start - 1) >= 0x20) {
+        start--;
+    }
+    const first = dataStream.charCodeAt(start);
+    if (start < end && start > 0 && first >= 0xDC00 && first <= 0xDFFF) {
+        start++;
+    }
+    return dataStream.slice(start, end);
 }

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-enter-beforeinput: Enter from the editor input on iOS is not prevented
+// Modified by Carenode, 2026 — CNT-5176 ios-enter-beforeinput: Enter from the editor input on iOS is not prevented; CNT-5176 ios-delete-repeat: a command from the editor input on iOS carries IOS_EDITOR_INPUT_KEY_CODE, and the delete key is left to the keyboard while that input holds text before its caret
 
 /**
  * @vitest-environment jsdom
@@ -38,7 +38,7 @@ import { ILayoutService } from '../../layout/layout.service';
 import { IPlatformService, PlatformService } from '../../platform/platform.service';
 import { IUIRuntimeScopeService, UIRuntimeScopeService } from '../../runtime-scope/ui-runtime-scope.service';
 import { KeyCode, MetaKeys } from '../keycode';
-import { NativeTextEditorShortcutBehavior, ShortcutService } from '../shortcut.service';
+import { IOS_EDITOR_INPUT_KEY_CODE, NativeTextEditorShortcutBehavior, ShortcutService } from '../shortcut.service';
 
 function createKeyboardEvent(
     keyCode: number,
@@ -703,6 +703,12 @@ describe('ShortcutService Enter on iOS', () => {
         service.registerShortcut({ id: 'test.key-command', binding: KeyCode.ENTER });
         service.registerShortcut({ id: 'test.key-command', binding: KeyCode.ENTER | MetaKeys.SHIFT });
         service.registerShortcut({ id: 'test.key-command', binding: KeyCode.BACKSPACE });
+        const marks: unknown[] = [];
+        injector.get(ICommandService).beforeCommandExecuted((command, options) => {
+            if (command.id === 'test.key-command') {
+                marks.push(options?.[IOS_EDITOR_INPUT_KEY_CODE]);
+            }
+        });
 
         const editorInput = document.createElement('div');
         editorInput.dataset.uComp = 'editor';
@@ -721,6 +727,7 @@ describe('ShortcutService Enter on iOS', () => {
             hostField,
             press,
             runs: () => runs,
+            marks: () => marks,
             dispose: () => {
                 editorInput.remove();
                 hostField.remove();
@@ -749,6 +756,72 @@ describe('ShortcutService Enter on iOS', () => {
             expect(press(hostField, 'Enter', KeyCode.ENTER).defaultPrevented).toBe(true);
             expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(true);
             await expect.poll(runs).toBe(2);
+        } finally {
+            dispose();
+        }
+    });
+
+    it('runs a command from the editor input on iOS with the key code as its execution option', async () => {
+        // The hidden input (docs-ui) tells by it that the caret the command moves was moved by the keyboard's own key.
+        const { editorInput, hostField, press, runs, marks, dispose } = setup(true);
+        try {
+            press(editorInput, 'Backspace', KeyCode.BACKSPACE);
+            press(editorInput, 'Enter', KeyCode.ENTER);
+            press(hostField, 'Backspace', KeyCode.BACKSPACE);
+            await expect.poll(runs).toBe(3);
+            expect(marks()).toEqual([KeyCode.BACKSPACE, KeyCode.ENTER, undefined]);
+        } finally {
+            dispose();
+        }
+    });
+
+    it('leaves the delete key to the keyboard while the editor input holds text before its caret on iOS', async () => {
+        // The keyboard deletes inside the syllable it composes and repeats while held (CNT-5176); the hidden input
+        // applies its removal to the document.
+        const { editorInput, press, runs, marks, dispose } = setup(true);
+        const caretAt = (offset: number, focus = offset): void => {
+            const selection = document.getSelection()!;
+            selection.setBaseAndExtent(editorInput.firstChild!, offset, editorInput.firstChild!, focus);
+        };
+        try {
+            editorInput.textContent = '가하';
+            caretAt(2);
+            expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(false);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(runs()).toBe(0);
+
+            // No text before the caret, or a range: the shortcut runs as anywhere else.
+            caretAt(0);
+            expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(true);
+            caretAt(0, 2);
+            expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(true);
+            editorInput.textContent = '';
+            expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(true);
+            await expect.poll(runs).toBe(3);
+            expect(marks()).toEqual([KeyCode.BACKSPACE, KeyCode.BACKSPACE, KeyCode.BACKSPACE]);
+        } finally {
+            dispose();
+        }
+    });
+
+    it('runs the delete key of an editor input that holds text outside iOS, as before', async () => {
+        const { editorInput, press, runs, dispose } = setup(false);
+        try {
+            editorInput.textContent = '가하';
+            document.getSelection()!.setBaseAndExtent(editorInput.firstChild!, 2, editorInput.firstChild!, 2);
+            expect(press(editorInput, 'Backspace', KeyCode.BACKSPACE).defaultPrevented).toBe(true);
+            await expect.poll(runs).toBe(1);
+        } finally {
+            dispose();
+        }
+    });
+
+    it('runs a command from the editor input outside iOS without the option, as before', async () => {
+        const { editorInput, press, runs, marks, dispose } = setup(false);
+        try {
+            press(editorInput, 'Backspace', KeyCode.BACKSPACE);
+            await expect.poll(runs).toBe(1);
+            expect(marks()).toEqual([undefined]);
         } finally {
             dispose();
         }

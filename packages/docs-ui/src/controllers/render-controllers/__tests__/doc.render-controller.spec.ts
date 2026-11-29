@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: replays the iOS Korean keyboard's input events; CNT-5176 ios-caret-move-reset: a caret moved by other means ends the iOS composition; CNT-5176 ios-caret-stays-in-input: a caret the space-bar cursor puts outside the input goes back
+// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: replays the iOS Korean keyboard's input events; CNT-5176 ios-caret-move-reset: a caret moved by other means ends the iOS composition; CNT-5176 ios-caret-stays-in-input: a caret the space-bar cursor puts outside the input goes back; CNT-5176 ios-delete-repeat: the keyboard delete key keeps the input holding text
 
 // @vitest-environment jsdom
 
@@ -57,13 +57,14 @@ import {
     IRenderManagerService,
     RenderManagerService,
 } from '@univerjs/engine-render';
-import { CanvasPopupService, ContextMenuService, ICanvasPopupService, IContextMenuService, ILayoutService, IPlatformService } from '@univerjs/ui';
+import { CanvasPopupService, ContextMenuService, ICanvasPopupService, IContextMenuService, ILayoutService, IOS_EDITOR_INPUT_KEY_CODE, IPlatformService, KeyCode } from '@univerjs/ui';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VIEWPORT_KEY } from '../../../basics/docs-view-key';
 import { AfterSpaceCommand } from '../../../commands/commands/auto-format.command';
 import { BreakLineCommand } from '../../../commands/commands/break-line.command';
+import { DeleteLeftCommand } from '../../../commands/commands/doc-delete.command';
 import { IMEInputCommand } from '../../../commands/commands/ime-input.command';
 import { DocAutoFormatService } from '../../../services/doc-auto-format.service';
 import { DocIMEInputManagerService } from '../../../services/doc-ime-input-manager.service';
@@ -1261,6 +1262,206 @@ describe('DocRenderController bounded input publication', () => {
                 } finally {
                     editor.dispose();
                 }
+            });
+
+            describe('the keyboard delete key', () => {
+                // Measured in iOS Safari (CNT-5176): the keyboard deletes inside the syllable it composes ("가하", delete →
+                // "갛") and goes on composing it when the key is prevented; it repeats a held delete key only while its
+                // field holds text (also when the field gets text in the next task after it ran out) and stops at a
+                // focus move. ShortcutService (ui) leaves the key to the keyboard while the input holds text before its
+                // caret and runs the marked DeleteLeftCommand otherwise; this replays that.
+                function installShortcut(editor: ReturnType<typeof createEditor>): () => void {
+                    editor.commands.registerCommand(DeleteLeftCommand);
+                    const shortcut = (event: KeyboardEvent): void => {
+                        if (event.key !== 'Backspace' || (editor.input.textContent ?? '') !== '') {
+                            return;
+                        }
+                        void editor.commands.executeCommand(DeleteLeftCommand.id, undefined, { [IOS_EDITOR_INPUT_KEY_CODE]: KeyCode.BACKSPACE });
+                        event.preventDefault();
+                    };
+                    window.addEventListener('keydown', shortcut, true);
+                    return () => window.removeEventListener('keydown', shortcut, true);
+                }
+
+                // One keydown of the delete key; when it is not prevented the keyboard deletes the last character of
+                // its field, or, inside a syllable it composes, replaces it (`syllable`: the remove-and-insert it sends).
+                // Then the next task, where the keyboard reads its field before the next repeat.
+                async function deleteKey(editor: ReturnType<typeof createEditor>, repeat: boolean, syllable?: Key): Promise<boolean> {
+                    const keydown = new KeyboardEvent('keydown', { key: 'Backspace', keyCode: 8, repeat, bubbles: true, cancelable: true });
+                    editor.input.dispatchEvent(keydown);
+                    const held = editor.input.textContent ?? '';
+                    if (!keydown.defaultPrevented && held !== '') {
+                        // One character a removal, as measured.
+                        for (let removed = 0; removed < (syllable?.[1] ?? 1); removed++) {
+                            const before = editor.input.textContent ?? '';
+                            editor.input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+                            editor.input.textContent = before.slice(0, before.length - 1);
+                            editor.input.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+                        }
+                        if (syllable != null) {
+                            editor.input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: syllable[2], bubbles: true, cancelable: true }));
+                            editor.input.textContent = (editor.input.textContent ?? '') + syllable[2];
+                            editor.input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: syllable[2], bubbles: true }));
+                        }
+                        // The platform leaves its caret at the end of what it edited.
+                        document.getSelection()!.selectAllChildren(editor.input);
+                        document.getSelection()!.collapseToEnd();
+                    }
+                    await settle();
+                    await vi.advanceTimersByTimeAsync(0);
+                    return keydown.defaultPrevented;
+                }
+
+                const caretAtEndOfInput = (editor: ReturnType<typeof createEditor>): boolean => {
+                    const selection = document.getSelection()!;
+                    const end = document.createRange();
+                    end.selectNodeContents(editor.input);
+                    end.collapse(false);
+                    return selection.rangeCount === 1 && selection.isCollapsed &&
+                        selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, end) === 0;
+                };
+
+                it('keeps repeating through the typed text into the text before it on iOS', async () => {
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    const removeShortcut = installShortcut(editor);
+                    try {
+                        editor.selection.focus();
+                        leaked.length = 0;
+                        await type(editor, HANGEUL.slice(0, 3));
+                        expect(text(editor)).toBe('Hello한 world');
+                        await vi.advanceTimersByTimeAsync(0);
+
+                        // Pressed, then held: the keyboard deletes "한" from its field, which then gets "Hello" back, and
+                        // goes on deleting that.
+                        const held: string[] = [];
+                        const prevented: boolean[] = [];
+                        for (const repeat of [false, true, true]) {
+                            prevented.push(await deleteKey(editor, repeat));
+                            held.push(`${text(editor)}|${editor.input.textContent}|${caretAtEndOfInput(editor)}`);
+                        }
+                        expect(held).toEqual(['Hello world|Hello|true', 'Hell world|Hell|true', 'Hel world|Hel|true']);
+                        expect(prevented).toEqual([false, false, false]);
+                        expect(breakerFocuses).toBe(0);
+                        expect(document.activeElement).toBe(editor.input);
+                        expect(leaked).toEqual([]);
+
+                        // The keyboard starts a new syllable after the text it was given.
+                        await type(editor, [['ㄱ', 0, 'ㄱ'], ['ㅏ', 1, '가']]);
+                        expect(text(editor)).toBe('Hel가 world');
+                    } finally {
+                        removeShortcut();
+                        editor.dispose();
+                    }
+                });
+
+                it('runs the shortcut for an input with no text before its caret, then leaves the key to the keyboard on iOS', async () => {
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    const removeShortcut = installShortcut(editor);
+                    try {
+                        editor.selection.focus();
+                        // A caret put after "Hel" on the canvas: the input holds nothing.
+                        editor.selection.replaceDocRanges([{ startOffset: 3, endOffset: 3 }], true, { shouldFocus: true });
+                        await vi.advanceTimersByTimeAsync(0);
+                        expect(editor.input.textContent).toBe('');
+
+                        // The shortcut deletes "l" and the input gets "He" in the next task.
+                        expect(await deleteKey(editor, false)).toBe(true);
+                        expect(`${text(editor)}|${editor.input.textContent}`).toBe('Helo world|He');
+                        expect(caretAtEndOfInput(editor)).toBe(true);
+
+                        // A caret moved elsewhere drops that text — it is not the text before the new caret — with no
+                        // composition to end.
+                        editor.selection.replaceDocRanges([{ startOffset: 4, endOffset: 4 }], true, { shouldFocus: true });
+                        expect(editor.input.textContent).toBe('');
+                        await vi.advanceTimersByTimeAsync(0);
+
+                        // Pressed and held there: the shortcut deletes "o", then the keyboard deletes from "Hel".
+                        const held: string[] = [];
+                        const prevented: boolean[] = [];
+                        for (const repeat of [false, true]) {
+                            prevented.push(await deleteKey(editor, repeat));
+                            held.push(`${text(editor)}|${editor.input.textContent}`);
+                        }
+                        expect(held).toEqual(['Hel world|Hel', 'He world|He']);
+                        expect(prevented).toEqual([true, false]);
+                        expect(breakerFocuses).toBe(0);
+                    } finally {
+                        removeShortcut();
+                        editor.dispose();
+                    }
+                });
+
+                it('lets the keyboard delete inside the syllable it composes on iOS', async () => {
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    const removeShortcut = installShortcut(editor);
+                    try {
+                        editor.selection.focus();
+                        await type(editor, [['ㄱ', 0, 'ㄱ'], ['ㅏ', 1, '가'], ['ㅎ', 1, '갛'], ['ㅏ', 1, '가하']]);
+                        expect(text(editor)).toBe('Hello가하 world');
+                        await vi.advanceTimersByTimeAsync(0);
+                        // Measured: "가하", delete removes "하", then "가", and inserts "갛" in the same task; then "ㄴ" starts a
+                        // new syllable.
+                        expect(await deleteKey(editor, false, ['Backspace', 2, '갛'])).toBe(false);
+                        expect(text(editor)).toBe('Hello갛 world');
+                        await type(editor, [['ㄴ', 0, 'ㄴ']]);
+                        expect(text(editor)).toBe('Hello갛ㄴ world');
+                        expect(breakerFocuses).toBe(0);
+                    } finally {
+                        removeShortcut();
+                        editor.dispose();
+                    }
+                });
+
+                it('leaves a jamo whose joined text comes in a later task as it was on iOS', async () => {
+                    // Measured: a jamo's removal and the joined text can come in two tasks.
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    try {
+                        editor.selection.focus();
+                        await type(editor, [['ㅎ', 0, 'ㅎ']]);
+                        editor.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ㅏ', keyCode: 0, bubbles: true, cancelable: true }));
+                        editor.input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+                        editor.input.textContent = '';
+                        editor.input.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+                        await settle();
+                        await vi.advanceTimersByTimeAsync(0);
+                        expect(editor.input.textContent).toBe('');
+                        editor.input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '하', bubbles: true, cancelable: true }));
+                        editor.input.textContent = '하';
+                        editor.input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: '하', bubbles: true }));
+                        await settle();
+                        expect(text(editor)).toBe('Hello하 world');
+                        expect(editor.input.textContent).toBe('하');
+                    } finally {
+                        editor.dispose();
+                    }
+                });
+
+                it('applies a word the keyboard deletes on iOS', async () => {
+                    testPlatform.isIOS = true;
+                    const editor = createEditor(8, false);
+                    try {
+                        editor.selection.focus();
+                        press(editor.input, ['a', 0, 'a'], 65);
+                        press(editor.input, ['b', 0, 'b'], 66);
+                        await settle();
+                        expect(text(editor)).toBe('Helloab world');
+                        // Held for a while, the key deletes a word at a time (measured: deleteWordBackward).
+                        editor.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', keyCode: 8, repeat: true, bubbles: true, cancelable: true }));
+                        editor.input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteWordBackward', bubbles: true, cancelable: true }));
+                        editor.input.textContent = '';
+                        editor.input.dispatchEvent(new InputEvent('input', { inputType: 'deleteWordBackward', bubbles: true }));
+                        await settle();
+                        await vi.advanceTimersByTimeAsync(0);
+                        expect(text(editor)).toBe('Hello world');
+                        expect(editor.input.textContent).toBe('Hello');
+                    } finally {
+                        editor.dispose();
+                    }
+                });
             });
 
             it('does nothing outside iOS', async () => {

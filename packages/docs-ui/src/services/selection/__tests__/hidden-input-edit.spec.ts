@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit read from the hidden input's text
+// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: added file, the edit read from the hidden input's text; CNT-5176 ios-delete-repeat: the document text before the caret
 
 import { describe, expect, it } from 'vitest';
-import { diffHiddenInputText } from '../hidden-input-edit';
+import { diffHiddenInputText, textBeforeCaret } from '../hidden-input-edit';
 
 describe('diffHiddenInputText', () => {
     it('reads a typed character as an insertion at the end', () => {
@@ -44,5 +44,27 @@ describe('diffHiddenInputText', () => {
 
     it('reads no edit for the same text', () => {
         expect(diffHiddenInputText('한글', '한글')).toEqual({ removed: '', inserted: '', atEnd: true });
+    });
+});
+
+describe('textBeforeCaret', () => {
+    it('takes the text of the paragraph before the caret', () => {
+        expect(textBeforeCaret('Hello\r한글 달가 world\r\n', 11)).toBe('한글 달가');
+        expect(textBeforeCaret('Hello world\r\n', 5)).toBe('Hello');
+    });
+
+    it('stops at a control character of the data stream', () => {
+        expect(textBeforeCaret('ab\x1Flink\x1Ecd', 10)).toBe('cd');
+        expect(textBeforeCaret('ab\x1Flink', 7)).toBe('link');
+        expect(textBeforeCaret('Hello\r', 6)).toBe('');
+        expect(textBeforeCaret('Hello', 0)).toBe('');
+    });
+
+    it('keeps at most 64 code units and never starts inside a surrogate pair', () => {
+        const long = 'x'.repeat(100);
+        expect(textBeforeCaret(long, 100)).toBe('x'.repeat(64));
+        // ^ 64 code units back from the end of 40 emoji and an "x" is the second half of an emoji
+        const emoji = `${'\u{1F600}'.repeat(40)}x`;
+        expect(textBeforeCaret(emoji, emoji.length)).toBe(`${'\u{1F600}'.repeat(31)}x`);
     });
 });

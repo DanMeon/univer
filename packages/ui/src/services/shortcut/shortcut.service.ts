@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-enter-beforeinput: on iOS an Enter shortcut from the Univer editor's hidden input runs without preventing the key, so the on-screen keyboard ends its composition
+// Modified by Carenode, 2026 — CNT-5176 ios-enter-beforeinput: on iOS an Enter shortcut from the Univer editor's hidden input runs without preventing the key, so the on-screen keyboard ends its composition; CNT-5176 ios-delete-repeat: on iOS the delete key in the editor's hidden input is left to the keyboard while the input holds text before its caret, and a shortcut from that input runs with the execution option IOS_EDITOR_INPUT_KEY_CODE
 
 import type { IDisposable } from '@univerjs/core';
 import type { Observable } from 'rxjs';
@@ -39,6 +39,12 @@ const MENU_NAVIGATION_KEYS = new Set([
     KeyCode.HOME,
     KeyCode.END,
 ]);
+
+/**
+ * Execution option of a shortcut's command when the key came from the iOS keyboard into the Univer editor's hidden
+ * input; its value is the key's keyCode. Set only on iOS (see `ShortcutService`).
+ */
+export const IOS_EDITOR_INPUT_KEY_CODE = 'iosEditorInputKeyCode';
 
 /**
  * Defines whether a Univer shortcut should yield to the browser's native behavior
@@ -310,27 +316,65 @@ export class ShortcutService extends Disposable implements IShortcutService {
     }
 
     private _resolveKeyboardEvent(e: KeyboardEvent): void {
+        if (this._leavesDeleteKeyToIOSKeyboard(e)) {
+            return;
+        }
         const candidate = this.dispatch(e);
         if (candidate) {
-            this._getRuntimeService<ICommandService>(e, ICommandService)?.executeCommand(candidate.id, candidate.staticParameters) ??
-                this._commandService.executeCommand(candidate.id, candidate.staticParameters);
-            if (!this._leavesEnterDefaultToEditorInput(e)) {
+            const fromIOSEditorInput = this._isIOSEditorInputKey(e);
+            // ^ Elsewhere the command runs exactly as before, with no options argument.
+            const execute = (commandService: ICommandService) => fromIOSEditorInput
+                ? commandService.executeCommand(candidate.id, candidate.staticParameters, { [IOS_EDITOR_INPUT_KEY_CODE]: e.keyCode })
+                : commandService.executeCommand(candidate.id, candidate.staticParameters);
+            const runtimeCommandService = this._getRuntimeService<ICommandService>(e, ICommandService);
+            void (runtimeCommandService ? execute(runtimeCommandService) : execute(this._commandService));
+            if (!(fromIOSEditorInput && e.keyCode === KeyCode.ENTER)) {
                 e.preventDefault();
             }
         }
     }
 
     /**
-     * iOS keeps its on-screen keyboard composing when the Enter key is prevented: "하", Enter, "ㄱ" types "학" into the
-     * next cell (measured in iOS Safari, CNT-5176). Like ProseMirror and CodeMirror 6, the key's default is left to
-     * run there and the Univer editor's hidden input (docs-ui) refuses the line break at beforeinput, which ends the
-     * composition. The shortcut's command has already run above. Other targets and other platforms are unchanged.
+     * A key the iOS keyboard sends from the Univer editor's hidden input (docs-ui). Two things differ there:
+     * - iOS keeps its on-screen keyboard composing when the Enter key is prevented: "하", Enter, "ㄱ" types "학" into the
+     *   next cell (measured in iOS Safari, CNT-5176). Like ProseMirror and CodeMirror 6, the key's default is left to
+     *   run there and the hidden input refuses the line break at beforeinput, which ends the composition. The
+     *   shortcut's command has already run.
+     * - The command runs with the execution option {@link IOS_EDITOR_INPUT_KEY_CODE}, so the hidden input knows that the
+     *   caret its command moves was moved by the keyboard's own key (it keeps the keyboard's key repeat going).
+     * - The delete key is left to the keyboard while the input holds text before its caret
+     *   (_leavesDeleteKeyToIOSKeyboard).
+     * Other targets and other platforms are unchanged.
      */
-    private _leavesEnterDefaultToEditorInput(e: KeyboardEvent): boolean {
+    private _isIOSEditorInputKey(e: KeyboardEvent): boolean {
         return this._platformService.isIOS === true &&
-            e.keyCode === KeyCode.ENTER &&
             e.target instanceof HTMLElement &&
             e.target.dataset.uComp === 'editor';
+    }
+
+    /**
+     * iOS: the delete key in the Univer editor's hidden input, when the input holds text before its caret, is the
+     * keyboard's own (measured in iOS Safari, CNT-5176): it deletes inside the syllable it composes ("가하", delete →
+     * "갛") and repeats while held. Prevented, the keyboard went on composing the syllable it had typed ("가하", delete,
+     * "ㄴ" put "한" over "가") and stopped repeating once the input was empty. So no command runs and the key's default
+     * is left to run; the hidden input (docs-ui) holds the document text right before the caret and applies what the
+     * keyboard removes to the document. An input with no text before its caret has nothing for the keyboard to delete:
+     * there the shortcut runs as anywhere else.
+     */
+    private _leavesDeleteKeyToIOSKeyboard(e: KeyboardEvent): boolean {
+        if (!this._isIOSEditorInputKey(e) || e.keyCode !== KeyCode.BACKSPACE || e.ctrlKey || e.metaKey || e.altKey) {
+            return false;
+        }
+        const input = e.target as HTMLElement;
+        const selection = input.ownerDocument.getSelection();
+        const caret = selection?.rangeCount === 1 && selection.isCollapsed ? selection.getRangeAt(0) : null;
+        if (caret == null || !input.contains(caret.startContainer)) {
+            return false;
+        }
+        const textBeforeCaret = input.ownerDocument.createRange();
+        textBeforeCaret.selectNodeContents(input);
+        textBeforeCaret.setEnd(caret.startContainer, caret.startOffset);
+        return textBeforeCaret.toString() !== '';
     }
 
     dispatch(e: KeyboardEvent): IShortcutItem<object> | undefined {
