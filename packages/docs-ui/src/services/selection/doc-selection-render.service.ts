@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 keep-host-focus: no focus request takes focus from an edit field of the host page; CNT-5176 ios-hangul-replace: the hidden input keeps typed text so a platform that replaces the text before the caret (iOS Korean keyboard) replaces it in the document; CNT-5176 ios-enter-beforeinput: the hidden input refuses the platform's line breaks at beforeinput; CNT-5176 ios-autocorrect-off: the hidden input turns Safari autocorrect off; CNT-5176 ios-caret-move-reset: on iOS a caret moved by other means than the platform's input ends the keyboard's composition
+// Modified by Carenode, 2026 — CNT-5176 keep-host-focus: no focus request takes focus from an edit field of the host page; CNT-5176 ios-hangul-replace: the hidden input keeps typed text so a platform that replaces the text before the caret (iOS Korean keyboard) replaces it in the document; CNT-5176 ios-enter-beforeinput: the hidden input refuses the platform's line breaks at beforeinput; CNT-5176 ios-autocorrect-off: the hidden input turns Safari autocorrect off; CNT-5176 ios-caret-move-reset: on iOS a caret moved by other means than the platform's input ends the keyboard's composition; CNT-5176 ios-caret-stays-in-input: on iOS a caret the keyboard's space-bar cursor puts outside the focused hidden input goes back into it
 
 import type { DocumentDataModel, Nullable } from '@univerjs/core';
 import type {
@@ -279,6 +279,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
         this._setSystemHighlightColorToStyle();
         this._listenCurrentUnitChange();
         this._listenCaretMovedByOtherMeans();
+        this._listenSelectionLeavingInput();
     }
 
     private _listenCurrentUnitChange() {
@@ -317,6 +318,32 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
                     return;
                 }
                 this._endPlatformComposition();
+            })
+        );
+    }
+
+    /**
+     * iOS: the keyboard's space-bar cursor (press and hold the space bar, then drag) places the caret at a point of the
+     * page and lands it in the page's own text — the hidden input is clipped to 1px and sits under the canvas, so the
+     * point is never on its text (CNT-5176, measured in iOS Safari: an unclipped field above the page keeps the caret,
+     * a clipped one or one below the page loses it). The input keeps the focus but every key after that fires keydown
+     * only, and what was typed went nowhere until the next tap. While the input has the focus, a caret that leaves it
+     * goes back to the end of its text, where the next platform input is read; the document caret does not move.
+     */
+    private _listenSelectionLeavingInput(): void {
+        const ownerDocument = this._getOwnerDocument();
+        this.disposeWithMe(
+            fromEvent(ownerDocument, 'selectionchange').subscribe(() => {
+                if (this._platformService?.isIOS !== true || !this.isFocusing) {
+                    return;
+                }
+                const selection = ownerDocument.getSelection();
+                if (selection == null || selection.rangeCount === 0 ||
+                    (this._input.contains(selection.anchorNode) && this._input.contains(selection.focusNode))) {
+                    return;
+                }
+                selection.selectAllChildren(this._input);
+                selection.collapseToEnd();
             })
         );
     }

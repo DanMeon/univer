@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: replays the iOS Korean keyboard's input events; CNT-5176 ios-caret-move-reset: a caret moved by other means ends the iOS composition
+// Modified by Carenode, 2026 — CNT-5176 ios-hangul-replace: replays the iOS Korean keyboard's input events; CNT-5176 ios-caret-move-reset: a caret moved by other means ends the iOS composition; CNT-5176 ios-caret-stays-in-input: a caret the space-bar cursor puts outside the input goes back
 
 // @vitest-environment jsdom
 
@@ -1271,6 +1271,77 @@ describe('DocRenderController bounded input publication', () => {
                     editor.selection.replaceDocRanges([{ startOffset: 1, endOffset: 1 }], true, { shouldFocus: true });
                     expect(breakerFocuses).toBe(0);
                     expect(editor.input.textContent).toBe('한');
+                } finally {
+                    editor.dispose();
+                }
+            });
+        });
+
+        describe('caret put outside the input by the space-bar cursor', () => {
+            // Measured in iOS Safari (CNT-5176): the space-bar cursor lands the caret in the page's text while the hidden
+            // input keeps the focus; the keys after it fire keydown only, so the caret has to come back for them.
+            let pageText: HTMLElement;
+
+            beforeEach(() => {
+                pageText = document.createElement('span');
+                pageText.textContent = 'Sheets';
+                document.body.appendChild(pageText);
+            });
+
+            afterEach(() => {
+                testPlatform.isIOS = false;
+                pageText.remove();
+            });
+
+            function moveCaretToPageText(): void {
+                const selection = document.getSelection()!;
+                selection.collapse(pageText.firstChild, 3);
+                document.dispatchEvent(new Event('selectionchange'));
+            }
+
+            it('goes back to the end of the input on iOS, and the next keys go in at the document caret', async () => {
+                testPlatform.isIOS = true;
+                const editor = createEditor(8, false);
+                try {
+                    editor.selection.focus();
+                    await type(editor, HANGEUL.slice(0, 3));
+                    expect(text(editor)).toBe('Hello한 world');
+
+                    moveCaretToPageText();
+                    const selection = document.getSelection()!;
+                    expect(editor.input.contains(selection.anchorNode)).toBe(true);
+                    expect(selection.isCollapsed).toBe(true);
+                    const caretAtEnd = document.createRange();
+                    caretAtEnd.selectNodeContents(editor.input);
+                    caretAtEnd.collapse(false);
+                    expect(selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, caretAtEnd)).toBe(0);
+                    expect(document.activeElement).toBe(editor.input);
+
+                    // The space-bar cursor ended the composition: "ㄱ" alone, then "ㅏ" joins it.
+                    await type(editor, [['ㄱ', 0, 'ㄱ'], ['ㅏ', 1, '가']]);
+                    expect(text(editor)).toBe('Hello한가 world');
+                } finally {
+                    editor.dispose();
+                }
+            });
+
+            it('is left alone outside iOS and when the input has no focus', async () => {
+                const editor = createEditor(8, false);
+                try {
+                    editor.selection.focus();
+                    moveCaretToPageText();
+                    expect(document.getSelection()!.anchorNode).toBe(pageText.firstChild);
+
+                    testPlatform.isIOS = true;
+                    const iosEditor = createEditor(8, false);
+                    try {
+                        iosEditor.selection.focus();
+                        iosEditor.input.blur();
+                        moveCaretToPageText();
+                        expect(document.getSelection()!.anchorNode).toBe(pageText.firstChild);
+                    } finally {
+                        iosEditor.dispose();
+                    }
                 } finally {
                     editor.dispose();
                 }
