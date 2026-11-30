@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — bootstrap-after-dispose (error FRONTEND-5): a controller disposed while its workbench callback waits, or while unmounting runs the callback, starts no first render
+
 import type { IDisposable } from '@univerjs/core';
 import {
     ContextService,
@@ -41,7 +43,8 @@ class TestSingleUnitUIController extends SingleUnitUIController {
         lifecycleService: any,
         renderManagerService: any,
         private readonly _contentElement: HTMLElement,
-        private readonly _containerElement: HTMLElement
+        private readonly _containerElement: HTMLElement,
+        private readonly _callbackOn: 'bootstrap' | 'unmount' = 'bootstrap'
     ) {
         super(injector, instanceService, layoutService, lifecycleService, renderManagerService);
     }
@@ -51,11 +54,47 @@ class TestSingleUnitUIController extends SingleUnitUIController {
     }
 
     override bootstrap(callback: (contentElement: HTMLElement, containerElement: HTMLElement) => void): IDisposable {
-        this.callbackPromise = Promise.resolve(callback(this._contentElement, this._containerElement));
+        const runCallback = () => {
+            this.callbackPromise = Promise.resolve(callback(this._contentElement, this._containerElement));
+        };
+
+        if (this._callbackOn === 'bootstrap') {
+            runCallback();
+            return {
+                dispose: vi.fn(),
+            };
+        }
+
+        // Like the desktop workbench when the controller is disposed before its React effect ran: unmounting the
+        // root flushes the pending effect, which calls back.
         return {
-            dispose: vi.fn(),
+            dispose: vi.fn(runCallback),
         };
     }
+}
+
+function createIdleServices() {
+    return {
+        instanceService: {
+            focused$: new Subject<string>(),
+            getFocusedUnit: vi.fn(() => null),
+            getUnitCreateOptions: vi.fn(() => null),
+        },
+        layoutService: {
+            registerRootContainerElement: vi.fn(() => ({ dispose: vi.fn() })),
+            registerContentElement: vi.fn(() => ({ dispose: vi.fn() })),
+        },
+        lifecycleService: {
+            onStage: vi.fn().mockResolvedValue(undefined),
+            stage: LifecycleStages.Ready,
+        },
+        renderManagerService: {
+            getRenderAll: vi.fn(() => new Map()),
+            getRenderUnitById: vi.fn(() => null),
+            created$: new Subject<unknown>(),
+            disposed$: new Subject<string>(),
+        },
+    };
 }
 
 function createRenderer(unitId: string, isMainScene = true) {
@@ -291,6 +330,61 @@ describe('SingleUnitUIController', () => {
 
         created$.next({ unitId: 'embedded-render' });
         expect(embeddedRender.engine.mount).not.toHaveBeenCalled();
+    });
+
+    it('starts no first render when disposed while the callback waits for Ready', async () => {
+        vi.useFakeTimers();
+
+        const { instanceService, layoutService, lifecycleService, renderManagerService } = createIdleServices();
+        const controller = new TestSingleUnitUIController(
+            new Injector(),
+            instanceService,
+            layoutService,
+            lifecycleService,
+            renderManagerService,
+            document.createElement('div'),
+            document.createElement('div')
+        );
+
+        controller.runBootstrap();
+        // The Ready wait has resolved but its continuation has not run yet.
+        controller.dispose();
+        await controller.callbackPromise;
+
+        expect(() => vi.advanceTimersByTime(300 + 3000)).not.toThrow();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(renderManagerService.getRenderAll).not.toHaveBeenCalled();
+        expect(lifecycleService.stage).toBe(LifecycleStages.Ready);
+    });
+
+    it('does nothing when unmounting the workbench runs the callback during dispose', async () => {
+        vi.useFakeTimers();
+
+        const { instanceService, layoutService, lifecycleService, renderManagerService } = createIdleServices();
+        const controller = new TestSingleUnitUIController(
+            new Injector(),
+            instanceService,
+            layoutService,
+            lifecycleService,
+            renderManagerService,
+            document.createElement('div'),
+            document.createElement('div'),
+            'unmount'
+        );
+
+        controller.runBootstrap();
+        expect(controller.callbackPromise).toBeNull();
+
+        controller.dispose();
+        expect(controller.callbackPromise).not.toBeNull();
+        await controller.callbackPromise;
+
+        expect(layoutService.registerRootContainerElement).not.toHaveBeenCalled();
+        expect(layoutService.registerContentElement).not.toHaveBeenCalled();
+        expect(lifecycleService.onStage).not.toHaveBeenCalled();
+        expect(() => vi.advanceTimersByTime(300 + 3000)).not.toThrow();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(renderManagerService.getRenderAll).not.toHaveBeenCalled();
     });
 
     it('should ignore LifecycleUnreachableError during bootstrap callback', async () => {

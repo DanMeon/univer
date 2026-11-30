@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — bootstrap-after-dispose (error FRONTEND-5): the workbench callback does nothing once the controller is disposed, neither when React runs it while unmounting nor after its Ready wait, so no first-render timer outlives dispose
+
 import type { IDisposable, Injector, IUniverInstanceService, LifecycleService } from '@univerjs/core';
 import type { IRenderManagerService } from '@univerjs/engine-render';
-import type { ILayoutService } from '../../services/layout/layout.service';
 import { Disposable, isInternalEditorID, LifecycleStages, LifecycleUnreachableError, Quantity } from '@univerjs/core';
+import type { ILayoutService } from '../../services/layout/layout.service';
 import { IWorkbenchService } from '../../services/workbench/workbench.service';
 
 const STEADY_TIMEOUT = 3000;
@@ -61,6 +63,11 @@ export abstract class SingleUnitUIController extends Disposable {
         }
 
         this.disposeWithMe(this.bootstrap(async (contentElement, containerElement) => {
+            // The workbench calls back from a React effect. Unmounting its root (the bootstrap disposable, disposed
+            // inside `dispose()`) first flushes a pending effect, so the callback can run while or after this
+            // controller is disposed.
+            if (this._disposed) return;
+
             if (this._layoutService) {
                 this.disposeWithMe(this._layoutService.registerRootContainerElement(containerElement));
                 this.disposeWithMe(this._layoutService.registerContentElement(contentElement));
@@ -68,6 +75,10 @@ export abstract class SingleUnitUIController extends Disposable {
 
             try {
                 await this._lifecycleService.onStage(LifecycleStages.Ready);
+                // `dispose()` clears the timers it can see and deletes the services; a timer set after it would read
+                // the deleted render manager. The wait resolves a few microtasks later even when Ready was reached.
+                if (this._disposed) return;
+
                 this._renderTimeout = window.setTimeout(() => {
                     // First render.
                     const allRenders = this._renderManagerService.getRenderAll();
