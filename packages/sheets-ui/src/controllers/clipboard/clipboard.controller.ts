@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a merged cell's copied style takes only the right and bottom borders of its last cell.
+
 import type {
+    IBorderData,
     ICellData,
     ICommandInfo,
     IDocumentData,
@@ -31,16 +34,6 @@ import type {
     ISetRangeValuesMutationParams,
     ISetWorksheetColWidthMutationParams,
 } from '@univerjs/sheets';
-import type { IUniverSheetsUIConfig } from '../../config/config';
-import type { LocaleKey } from '../../locale/types';
-import type {
-    ICellDataWithSpanInfo,
-    IClipboardPropertyItem,
-    ICopyPastePayload,
-    ISheetClipboardHook,
-    ISheetDiscreteRangeLocation,
-} from '../../services/clipboard/type';
-import type { IScrollStateWithSearchParam } from '../../services/scroll-manager.service';
 import {
     createDocumentModelWithStyle,
     DEFAULT_WORKSHEET_COLUMN_WIDTH,
@@ -85,6 +78,16 @@ import {
 } from '@univerjs/sheets';
 import { IClipboardInterfaceService, IMessageService } from '@univerjs/ui';
 import { Subject, takeUntil } from 'rxjs';
+import type { IUniverSheetsUIConfig } from '../../config/config';
+import type { LocaleKey } from '../../locale/types';
+import type {
+    ICellDataWithSpanInfo,
+    IClipboardPropertyItem,
+    ICopyPastePayload,
+    ISheetClipboardHook,
+    ISheetDiscreteRangeLocation,
+} from '../../services/clipboard/type';
+import type { IScrollStateWithSearchParam } from '../../services/scroll-manager.service';
 import {
     SheetCopyCommand,
     SheetCutCommand,
@@ -342,17 +345,20 @@ export class SheetClipboardController extends RxDisposable {
                 }
 
                 if (mergedCellByRowCol) {
-                    const endRow = mergedCellByRowCol.endRow;
-                    const endColumn = mergedCellByRowCol.endColumn;
-                    const lastRange = currentSheet!.getRange(endRow, endColumn);
-                    const lastTextStyle = lastRange.getTextStyle();
-                    if (lastTextStyle) {
-                        const lastStyle = handleStyleToString(lastTextStyle);
-                        if (style) {
-                            style += lastStyle ? `;${lastStyle}` : '';
-                        } else {
-                            style = lastStyle;
-                        }
+                    /**
+                     * The merge's last cell is where its right and bottom edges are stored, so the copied cell takes
+                     * those two borders from it. Nothing else: its font, colour, underline, strikethrough and fill belong
+                     * to a hidden cell, and since the paste keeps the last value of each property, appending them here
+                     * made a merge pasted into another instance take the hidden cell's face instead of the top-left one's.
+                     */
+                    const { endRow, endColumn } = mergedCellByRowCol;
+                    const lastBorders = currentSheet!.getRange(endRow, endColumn).getTextStyle()?.bd;
+                    const edges: IBorderData = {};
+                    if (lastBorders?.r) edges.r = lastBorders.r;
+                    if (lastBorders?.b) edges.b = lastBorders.b;
+                    if (edges.r || edges.b) {
+                        const edgeStyle = handleStyleToString({ bd: edges });
+                        style = style ? `${style};${edgeStyle}` : edgeStyle;
                     }
                 }
 
