@@ -50,9 +50,10 @@ Pushing a `v*-carenode.*` tag runs, on the runner and toolchain of upstream's `r
    the tag ref), checks its `SHA256SUMS` and compares with it (`--previous <dir>` without `--download`). With no such
    run or artifact (artifacts expire after 90 days) the job fails;
    `gh workflow run carenode-release.yml --ref v<base>-carenode.0 -f version=<base>-carenode.0` builds it again;
-4. for `N >= 1`, once steps 1 to 3 pass, stage the tarballs on npm through trusted publishing (`publish.sh stage`).
-   Nothing is public until a maintainer approves the staged versions with 2FA. `N = 0` only leaves the tarballs as
-   the run's `univer-<version>` artifact, the baseline that step 3 of `N = 1` compares with.
+4. for `N >= 1`, once steps 1 to 3 pass, publish the tarballs on npm through trusted publishing with provenance
+   (`publish.sh publish`) and check that the build is public (`publish.sh verify`). There is no maintainer step:
+   the comparisons are the gate. `N = 0` only leaves the tarballs as the run's `univer-<version>` artifact, the
+   baseline that step 3 of `N = 1` compares with.
 
 A preset (`univer-cli preset build`, e.g. `@univerjs/preset-sheets-core`) has no stylesheet source of its own: its
 `lib/index.css` is the built `lib/index.css` of its style dependencies, joined — its `@univerjs*` dependencies that
@@ -67,15 +68,15 @@ files; only a stylesheet that is not a join falls back to the `.ts`/`.tsx` rule 
 `fork.mts`). A style dependency is a production dependency, so it is always selected; one installed from the registry
 (`@univerjs/icons`) is not built here and has no `src/global.css`.
 
-A manual run (`workflow_dispatch` with a version) does steps 1 to 3 (step 3 for `N >= 1`) and never stages. On a
+A manual run (`workflow_dispatch` with a version) does steps 1 to 3 (step 3 for `N >= 1`) and never publishes. On a
 maintainer's machine, `compare-previous.mts --previous <dir>` without `--download` compares with any downloaded
 `univer-<version>` artifact, e.g. before the previous release is public.
 
 ## Publishing by hand
 
 `publish.sh bootstrap <dir>` publishes, from a maintainer's machine, the packages that do not exist on npm yet (trusted
-publishing can only be set up for an existing package); `publish.sh trust <dir>` then lets this workflow stage-publish
-them; `publish.sh verify <dir>` checks that a build is public. `<dir>` is a downloaded `univer-<version>` artifact.
+publishing can only be set up for an existing package); `publish.sh trust <dir>` then lets this workflow publish
+them (it revokes and creates again an existing trust configuration — npm keeps one per package and cannot change it); `publish.sh verify <dir>` checks that a build is public. `<dir>` is a downloaded `univer-<version>` artifact.
 
 ## Upstream workflows
 

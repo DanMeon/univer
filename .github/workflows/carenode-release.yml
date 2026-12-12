@@ -1,10 +1,10 @@
 # Carenode fork release: builds the Univer packages Carenode installs as @danmeon/univer-*, checks them, and
-# stages them on npm. Tools and flow: carenode/README.md. Upstream workflows stay untouched (and disabled in
+# publishes them on npm. Tools and flow: carenode/README.md. Upstream workflows stay untouched (and disabled in
 # this repository).
 #
 #   push tag v<upstream>-carenode.<N>  build + layer 1/2 comparison + pack check; N >= 1 also compares the build
-#                                      with the previous fork release <N-1> and, when that passes, stages the
-#                                      tarballs on npm (a maintainer approves them with 2FA). N = 0 is the unmodified
+#                                      with the previous fork release <N-1> and, when that passes, publishes the
+#                                      tarballs on npm (trusted publishing, no maintainer step). N = 0 is the unmodified
 #                                      upstream source and is never published: N = 1 compares with the tarballs this
 #                                      workflow's run of tag v<upstream>-carenode.0 left as an artifact, N >= 2 with
 #                                      the release on npm.
@@ -85,7 +85,7 @@ jobs:
                       echo "previous_source=$previous_source"
                       echo "publish=$publish"
                   } >> "$GITHUB_OUTPUT"
-                  echo "version $version, base v${BASH_REMATCH[1]}, previous release ${previous:-none}, stage on npm: $publish" >> "$GITHUB_STEP_SUMMARY"
+                  echo "version $version, base v${BASH_REMATCH[1]}, previous release ${previous:-none}, publish on npm: $publish" >> "$GITHUB_STEP_SUMMARY"
 
     upstream-build:
         name: layer 1 (unmodified ${{ needs.meta.outputs.base_tag }} vs official)
@@ -311,8 +311,8 @@ jobs:
                   retention-days: 90
                   if-no-files-found: ignore
 
-    stage-publish:
-        name: stage on npm (build N >= 1)
+    publish:
+        name: publish on npm (build N >= 1)
         needs: [meta, upstream-build, fork-build, previous-release]
         if: github.repository == 'DanMeon/univer' && needs.meta.outputs.publish == 'true'
         runs-on: ubuntu-latest
@@ -347,5 +347,15 @@ jobs:
                   name: univer-${{ env.VERSION }}
                   path: ${{ runner.temp }}/univer-${{ env.VERSION }}
 
-            - name: Stage on npm (trusted publishing)
-              run: carenode/publish.sh stage "$RUNNER_TEMP/univer-$VERSION"
+            - name: Publish on npm (trusted publishing)
+              run: carenode/publish.sh publish "$RUNNER_TEMP/univer-$VERSION"
+
+            # ^ the registry's read side can lag a fresh publish for a minute or two
+            - name: Check that the build is public
+              run: |
+                  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                      if carenode/publish.sh verify "$RUNNER_TEMP/univer-$VERSION"; then exit 0; fi
+                      echo "attempt $attempt: not all public yet"
+                      sleep 30
+                  done
+                  exit 1

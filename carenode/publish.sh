@@ -2,16 +2,17 @@
 # Publish the tarballs of one fork build: a directory written by pack-packages.mts (*.tgz, packages.json in
 # publish order, SHA256SUMS) — the `univer-<version>` artifact of a carenode-release.yml run.
 #
-#   carenode/publish.sh stage <dir>      CI only (carenode-release.yml, npm trusted publishing over OIDC):
-#                                        stage every tarball that is not on the registry yet. Nothing becomes
-#                                        public until a maintainer approves with 2FA (npm stage approve, or the
-#                                        npm website's bulk approval).
+#   carenode/publish.sh publish <dir>    CI only (carenode-release.yml, npm trusted publishing over OIDC):
+#                                        publish every tarball that is not on the registry yet, with provenance.
+#                                        No maintainer step: the run publishes only after its comparisons pass.
 #   carenode/publish.sh bootstrap <dir>  maintainer's machine, logged in to npm with 2FA: npm publish the tarballs
 #                                        of packages that do not exist on the registry yet (trusted publishing
 #                                        can only be configured for an existing package). Re-running skips
 #                                        packages that exist.
-#   carenode/publish.sh trust <dir>      maintainer's machine, after bootstrap: allow carenode-release.yml to
-#                                        stage-publish (and only stage-publish) every package, 2 seconds apart.
+#   carenode/publish.sh trust <dir>      maintainer's machine, logged in to npm with 2FA: allow carenode-release.yml
+#                                        to publish every package, 1 second apart. npm keeps one trust
+#                                        configuration per package and cannot change one, so an existing one is
+#                                        revoked first and created again.
 #   carenode/publish.sh verify <dir>     anyone: every package of the build is public at the build's version.
 set -euo pipefail
 
@@ -50,19 +51,19 @@ has_package() {
 }
 
 case "$command" in
-    stage)
-        [[ "${GITHUB_ACTIONS:-}" == "true" ]] || { echo "stage runs in carenode-release.yml only" >&2; exit 1; }
-        staged=0
+    publish)
+        [[ "${GITHUB_ACTIONS:-}" == "true" ]] || { echo "publish runs in carenode-release.yml only" >&2; exit 1; }
+        published=0
         while read -r -u 3 name version file; do
             if has_version "$name" "$version"; then
                 echo "skip $name@$version: already public"
                 continue
             fi
-            echo "stage $name@$version"
-            npm stage publish "./$file" --access public --provenance --tag "$DIST_TAG"
-            staged=$((staged + 1))
+            echo "publish $name@$version"
+            npm publish "./$file" --access public --provenance --tag "$DIST_TAG"
+            published=$((published + 1))
         done 3<<<"$packages"
-        echo "staged $staged package(s); approve them on npm with 2FA to publish"
+        echo "published $published package(s)"
         ;;
     bootstrap)
         [[ -z "${CI:-}" ]] || { echo "bootstrap runs on a maintainer's machine, not in CI" >&2; exit 1; }
@@ -70,7 +71,7 @@ case "$command" in
         published=0
         while read -r -u 3 name version file; do
             if has_package "$name"; then
-                echo "skip $name: exists on the registry (later versions go through CI staging)"
+                echo "skip $name: exists on the registry (later versions are published by CI)"
                 continue
             fi
             echo "publish $name@$version"
@@ -82,17 +83,54 @@ case "$command" in
     trust)
         [[ -z "${CI:-}" ]] || { echo "trust runs on a maintainer's machine, not in CI" >&2; exit 1; }
         failed=()
+        # ^ npm answers a trust command with EOTP when it needs 2FA and its output is not a terminal (the list
+        #   below is captured), so one list call goes to the terminal first: it opens the browser 2FA, where
+        #   "do not ask again for 5 minutes" lets the captured calls through. A run cut by that window ending
+        #   reports the packages it missed; run it again.
+        npm trust list "$(head -n 1 <<<"$packages" | cut -d ' ' -f 1)"
         while read -r -u 3 name _version _file; do
-            echo "trust $name -> $REPOSITORY $WORKFLOW_FILE (stage publish only)"
-            if ! npm trust github "$name" --file "$WORKFLOW_FILE" --repository "$REPOSITORY" --allow-stage-publish --yes; then
+            # ^ every "id" in the JSON answer of `npm trust list` (one configuration today, any shape tolerated)
+            if ! listed=$(npm trust list "$name" --json); then
+                failed+=("$name")
+                continue
+            fi
+            echo "$name trust list: $listed"
+            ids=$(node -e '
+const seen = [];
+const walk = (v) => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (v && typeof v === "object") {
+        if (typeof v.id === "string") seen.push(v.id);
+        Object.values(v).forEach(walk);
+    }
+};
+const text = require("fs").readFileSync(0, "utf8").trim();
+walk(text ? JSON.parse(text) : []);
+console.log([...new Set(seen)].join("\n"));
+' <<<"$listed")
+            revoke_failed=0
+            for id in $ids; do
+                echo "revoke $name trust $id"
+                if ! npm trust revoke "$name" --id "$id"; then
+                    revoke_failed=1
+                fi
+                sleep 1
+            done
+            if [[ $revoke_failed -eq 1 ]]; then
+                failed+=("$name")
+                continue
+            fi
+            echo "trust $name -> $REPOSITORY $WORKFLOW_FILE (publish)"
+            if ! npm trust github "$name" --file "$WORKFLOW_FILE" --repository "$REPOSITORY" --allow-publish --yes; then
                 failed+=("$name")
             fi
-            sleep 2
+            sleep 1
         done 3<<<"$packages"
         if [[ ${#failed[@]} -gt 0 ]]; then
             echo "trust failed for: ${failed[*]}" >&2
             exit 1
         fi
+        echo "trust: all configured"
         ;;
     verify)
         missing=()
