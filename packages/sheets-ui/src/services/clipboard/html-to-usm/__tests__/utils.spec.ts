@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted text run's `ff` is the first font family, unquoted.
+
 import type { IDocumentBody, IDocumentData, IParagraph } from '@univerjs/core';
 import { BaselineOffset, BooleanNumber, DataStreamTreeTokenType } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
@@ -304,5 +306,23 @@ describe('paste plugins for rich external HTML', () => {
                 },
             },
         ]);
+    });
+});
+
+describe('extractNodeStyle font-family', () => {
+    it('stores the first family unquoted, whether the style comes from the node or a class rule', () => {
+        const span = document.createElement('span');
+        span.setAttribute('style', 'font-family: "맑은 고딕", monospace');
+        expect(extractNodeStyle(span).ff).toBe('맑은 고딕');
+
+        const td = document.createElement('td');
+        expect(extractNodeStyle(td, { 'font-family': '"맑은 고딕", monospace' }).ff).toBe('맑은 고딕');
+        expect(extractNodeStyle(td, { 'font-family': '"맑은 고딕"' }).ff).toBe('맑은 고딕');
+        expect(extractNodeStyle(td, { 'font-family': 'Arial' }).ff).toBe('Arial');
+    });
+
+    it('leaves ff unset when the value names no family', () => {
+        const td = document.createElement('td');
+        expect(extractNodeStyle(td, { 'font-family': '""' }).ff).toBeUndefined();
     });
 });

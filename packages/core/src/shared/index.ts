@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: export `firstCssFontFamily`.
+
 export { afterInitApply } from './after-init-apply';
 export * from './array-search';
 export * from './blob';
@@ -22,6 +24,7 @@ export { ColorKit, COLORS, type IRgbColor, RGB_PAREN, RGBA_PAREN } from './color
 export * from './command-enum';
 export * from './common';
 export * from './compare';
+export { firstCssFontFamily } from './css-font-family';
 export type { DateKit, DateKitInput, DateKitUnitType, OpUnitType } from './date-kit';
 export { dateKit } from './date-kit';
 export * from './doc-tool';

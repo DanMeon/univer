@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted table cell's `ff` is the first font family, unquoted.
+
 import { describe, expect, it } from 'vitest';
 import {
     handelExcelToJson,
@@ -63,6 +65,13 @@ describe('cell utils', () => {
             expect(data.body?.dataStream).toContain('\r\n');
             expect(data.body?.textRuns?.length).toBeGreaterThan(0);
         }
+    });
+
+    it('stores the first font family of a list, unquoted', () => {
+        const element = document.createElement('td');
+        expect(handleStringToStyle(element, 'font-family:굴림, monospace').ff).toBe('굴림');
+        expect(handleStringToStyle(element, 'font-family:"맑은 고딕", monospace').ff).toBe('맑은 고딕');
+        expect(handleStringToStyle(element, 'font-family:inherit').ff).toBeUndefined();
     });
 
     it('should parse style with text, alignment and border properties', () => {

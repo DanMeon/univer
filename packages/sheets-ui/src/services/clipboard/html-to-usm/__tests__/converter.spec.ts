@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted table cell's `ff` is the first font family, unquoted.
+
 import type { ISheetSkeletonManagerParam } from '@univerjs/sheets';
 import { DocumentDataModel } from '@univerjs/core';
 import { convertBodyToHtml } from '@univerjs/docs-ui';
@@ -227,5 +229,21 @@ describe('HtmlToUSMService', () => {
         expect(cellMatrix.getValue(0, 0)).toMatchObject({ v: 'Merged', colSpan: 2, rowSpan: 2 });
         expect(cellMatrix.getValue(0, 2)?.v).toBe('Next');
         expect(cellMatrix.getValue(1, 2)?.v).toBe('Below');
+    });
+
+    it('stores the first font family of a pasted table cell, unquoted', () => {
+        const converter = new HtmlToUSMService({
+            getCurrentSkeleton: () => ({ skeleton: {} } as ISheetSkeletonManagerParam),
+        });
+        const { cellMatrix } = converter.convert(
+            '<table><tbody><tr><td style="font-family:굴림, monospace">A</td><td style="font-family:&quot;맑은 고딕&quot;, monospace">B</td></tr></tbody></table>'
+        );
+        const fontOf = (col: number) => {
+            const cell = cellMatrix.getValue(0, col);
+            return typeof cell?.s === 'object' ? cell?.s?.ff : undefined;
+        };
+
+        expect(fontOf(0)).toBe('굴림');
+        expect(fontOf(1)).toBe('맑은 고딕');
     });
 });

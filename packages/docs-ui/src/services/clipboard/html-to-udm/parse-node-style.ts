@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted text run's `ff` is the first font family, unquoted.
+
 import type { ITextStyle } from '@univerjs/core';
-import { BaselineOffset, BooleanNumber, ColorKit } from '@univerjs/core';
+import { BaselineOffset, BooleanNumber, ColorKit, firstCssFontFamily } from '@univerjs/core';
 import { pixelToPt } from '@univerjs/engine-render';
 
 // eslint-disable-next-line max-lines-per-function, complexity
@@ -64,7 +66,10 @@ export function extractNodeStyle(node: HTMLElement): ITextStyle {
 
         switch (cssRule) {
             case 'font-family': {
-                docStyles.ff = cssValue.replace(/^"/g, '').replace(/"$/g, '');
+                const family = firstCssFontFamily(cssValue);
+                if (family) {
+                    docStyles.ff = family;
+                }
 
                 break;
             }

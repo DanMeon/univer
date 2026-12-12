@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted table cell's `ff` is the first font family, unquoted.
+
 import type {
     IBorderData,
     ICellData,
@@ -27,6 +29,7 @@ import {
     BaselineOffset,
     BorderStyleTypes,
     ColorKit,
+    firstCssFontFamily,
     generateRandomId,
     getBorderStyleType,
     Tools,
@@ -185,7 +188,9 @@ export function handleStringToStyle($dom?: HTMLElement, cssStyle: string = '') {
         else if (key === 'font-family') {
             const trimValue = textTrim(originStr);
             const fontFamily = extractFontFamily(trimValue);
-            styleList.ff = fontFamily;
+            if (fontFamily) {
+                styleList.ff = fontFamily;
+            }
         }
         // font size
         else if (key === 'font-size') {
@@ -932,7 +937,6 @@ function getPtFontSizeByPx(size: number) {
 }
 
 function extractFontFamily(styleStr: string) {
-    const regex = /font-family:\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i;
-    const matches = styleStr.match(regex);
-    return matches ? (matches[1] || matches[2] || matches[3]).trim() : null;
+    const matches = styleStr.match(/font-family:\s*((?:"[^"]*"|'[^']*'|[^;"'])+)/i);
+    return matches ? firstCssFontFamily(matches[1]) : undefined;
 }

@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — CNT-5801: a pasted text run's `ff` is the first font family, unquoted.
+
 import type { ITextStyle } from '@univerjs/core';
-import { BaselineOffset, BooleanNumber, ColorKit } from '@univerjs/core';
+import { BaselineOffset, BooleanNumber, ColorKit, firstCssFontFamily } from '@univerjs/core';
 
 export function extractNodeStyle(node: HTMLElement, predefinedStyles?: Record<string, string>): ITextStyle {
     const styles = predefinedStyles ?? node.style;
@@ -77,9 +79,13 @@ function parseStyleByProperty(styles: CSSStyleDeclaration | Record<string, strin
 
 function handleStyle(cssRule: string, cssValue: string, docStyles: ITextStyle) {
     switch (cssRule) {
-        case 'font-family':
-            docStyles.ff = cssValue;
+        case 'font-family': {
+            const family = firstCssFontFamily(cssValue);
+            if (family) {
+                docStyles.ff = family;
+            }
             break;
+        }
         case 'font-size': {
             const fontSize = Number.parseInt(cssValue);
             if (!Number.isNaN(fontSize)) {
