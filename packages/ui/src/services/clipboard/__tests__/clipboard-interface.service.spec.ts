@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// Modified by Carenode, 2026 — clipboard-read-rejection (error FRONTEND-15): a rejected navigator.clipboard.read() resolves to [] and notifies (upstream #8458; the expected title and content are the locale keys this file's localeService stub returns, as upstream's enUS import is not in 1.5.2)
+
 import type { ILogService, LocaleService } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserClipboardService } from '../clipboard-interface.service';
@@ -224,6 +226,23 @@ describe('BrowserClipboardService', () => {
 
         await expect(service.read()).resolves.toEqual([]);
         await expect(service.readText()).resolves.toBe('clipboard-text');
+    });
+
+    it('should return an empty array and notify when clipboard read is rejected', async () => {
+        const { service, logService, notificationService } = createService();
+        const error = new DOMException('Permission denied', 'NotAllowedError');
+        vi.mocked(navigator.clipboard.read).mockRejectedValueOnce(error);
+
+        await expect(service.read()).resolves.toEqual([]);
+
+        expect(logService.error).toHaveBeenCalledTimes(1);
+        expect(logService.error).toHaveBeenCalledWith('[BrowserClipboardService]', error);
+        expect(notificationService.show).toHaveBeenCalledTimes(1);
+        expect(notificationService.show).toHaveBeenCalledWith({
+            type: 'warning',
+            title: 'ui.clipboard.authentication.title',
+            content: 'ui.clipboard.authentication.content',
+        });
     });
 
     it('should return fallback values and notify when read/readText fails', async () => {

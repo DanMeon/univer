@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
-import type { LocaleKey } from '../../locale/types';
+// Modified by Carenode, 2026 — clipboard-read-rejection (error FRONTEND-15): read() awaits navigator.clipboard.read() inside its try, so a denied read is logged, shows the clipboard notification and returns [] instead of rejecting to the paste command (upstream #8458)
+
 import { createIdentifier, Disposable, ILogService, Inject, LocaleService, Optional } from '@univerjs/core';
+import type { LocaleKey } from '../../locale/types';
 import { sanitizeParsedHtml } from '../../utils/html';
 import { INotificationService } from '../notification/notification.service';
 import { supportClipboardAPI } from './clipboard-utils';
@@ -239,7 +241,7 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
         }
 
         try {
-            return navigator.clipboard.read();
+            return await navigator.clipboard.read();
         } catch (e) {
             this._logService.error('[BrowserClipboardService]', e);
             this._showClipboardAuthenticationNotification();
