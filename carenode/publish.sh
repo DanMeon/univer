@@ -60,7 +60,9 @@ case "$command" in
                 continue
             fi
             echo "publish $name@$version"
-            npm publish "./$file" --access public --provenance --tag "$DIST_TAG"
+            # ^ --loglevel verbose: npm logs its trusted-publishing (OIDC) token exchange only at verbose, and
+            #   1.5.2-carenode.10 was refused with a bare PUT 404 (error FRONTEND-15)
+            npm publish "./$file" --access public --provenance --tag "$DIST_TAG" --loglevel verbose
             published=$((published + 1))
         done 3<<<"$packages"
         echo "published $published package(s)"
